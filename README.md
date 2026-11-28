@@ -72,6 +72,72 @@ The smoker environments need a few things that are easy to get wrong:
 - `AUTOMATED_TESTING=1` is set in every job, like a smoker. Interactive
   prompts must not block the build.
 
+## Common pitfalls the matrix will catch
+
+Bugs in dists and their test suites that each environment tends to expose:
+
+### Windows (Strawberry)
+
+- Backticks and `system` strings go through cmd.exe, which does not treat
+  single quotes as quoting ("The filename, directory name, or volume label
+  syntax is incorrect"). Quote with `"` on MSWin32, `'` elsewhere.
+- `PATH`-like variables (`PERL5LIB`) are joined with `;`, not `:` — and
+  `C:\` paths contain `:`, so a hardcoded `join(':', ...)` makes garbage.
+  Use `$Config{path_sep}`.
+- File::Find flattens `\` to `/` in the directories it is handed, so
+  prefix-matching its names against an unnormalized path never matches.
+  Forward slashes are safe in perl file operations on Windows; normalize
+  toward `/`.
+- `-x` tests extensions, not a permission bit; `chmod` is mostly a no-op.
+
+### Cygwin
+
+- `Cwd::abs_path` on a nonexistent path returns undef; create the path
+  first.
+- Tests run as an administrator, who can read `chmod 0000` files; probe
+  instead of assuming permission checks work.
+
+### FreeBSD / Solaris VMs
+
+- Tests run as root, so permission-denial fixtures need the same probing.
+- `/usr/bin/perl` may not exist; use `$^X` or `/usr/bin/env perl`.
+
+### Old perls (5.10–5.16)
+
+- `subtest` needs Test::More 0.96; declare it in TEST_REQUIRES, the core
+  Test::More is older.
+- Dual-life core modules miss newer APIs (e.g. `Module::CoreList::is_core`
+  arrived in 3.07); declare the version you call.
+- `s///r`, `say`, postfix deref and friends need newer perls than 5.10;
+  the Linux 5.10 job catches them at compile time.
+
+## Dependency graph
+
+GitHub's dependency graph does not parse CPAN manifests. The
+`cpan-dependency-submission.yml` workflow fills the gap through the
+[dependency submission API](https://docs.github.com/en/rest/dependency-graph/dependency-submission):
+it reads the dist's MYMETA, maps each requirement to its CPAN distribution
+via MetaCPAN, and submits them as `pkg:cpan/...` packages. They then show
+up under Insights → Dependency graph and in SBOM exports.
+
+```yaml
+name: Dependency graph
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  cpan:
+    uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@main
+```
+
+Dependabot alerts do not cover CPAN packages; for known-vulnerability
+checks, run [CPAN::Audit](https://metacpan.org/pod/CPAN::Audit) as well.
+
 ## Notes
 
 - FreeBSD and Solaris run in VMs via the vmactions actions; tests run as
