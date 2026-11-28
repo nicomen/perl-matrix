@@ -1,0 +1,54 @@
+# Submit a Perl distribution's CPAN dependencies to GitHub's dependency
+# graph. GitHub does not parse CPAN manifests; this workflow POSTs them
+# through the dependency submission API instead.
+#
+# Use it from another repository:
+#
+#   name: Dependency graph
+#   on:
+#     push:
+#       branches: [ main ]
+#   permissions:
+#     contents: write
+#   jobs:
+#     cpan:
+#       uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@main
+
+name: CPAN dependency submission
+
+on:
+  workflow_call:
+    inputs:
+      perl-version:
+        description: Perl used to configure the dist and read installed versions
+        type: string
+        default: '5.40'
+
+permissions:
+  contents: write
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/checkout@v5
+        with:
+          repository: nicomen/perl-matrix
+          path: .perl-matrix
+
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: ${{ inputs.perl-version }}
+
+      - name: Configure dist and install dependencies
+        run: |
+          cpanm --notest ExtUtils::MakeMaker
+          cpanm --notest --installdeps . || true
+          perl Makefile.PL
+
+      - name: Submit dependency snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: perl .perl-matrix/script/submit-cpan-deps

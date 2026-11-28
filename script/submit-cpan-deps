@@ -1,0 +1,121 @@
+#!/usr/bin/perl
+# Submit a Perl distribution's CPAN dependencies to GitHub's dependency
+# graph via the dependency submission API. GitHub does not parse CPAN
+# manifests, so the graph only sees what we POST here.
+#
+# Reads MYMETA.json (or META.json), maps each required module to its CPAN
+# distribution via MetaCPAN, prefers the locally installed version, and
+# submits one snapshot for Makefile.PL. Uses core modules only.
+#
+# Needs: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF.
+# --dry-run prints the snapshot instead of submitting it.
+use strict;
+use warnings;
+use JSON::PP ();
+use HTTP::Tiny;
+use Module::Metadata;
+use POSIX qw(strftime);
+use Getopt::Long qw(GetOptions);
+
+my %O = (manifest => 'Makefile.PL');
+GetOptions(\%O, 'dry-run', 'manifest=s') or die "usage: $0 [--dry-run] [--manifest FILE]\n";
+
+my $json = JSON::PP->new->utf8->canonical;
+my $http = HTTP::Tiny->new(agent => 'perl-matrix-cpan-submission/1.0');
+
+my ($meta_file) = grep { -f } qw(MYMETA.json META.json);
+die "$0: no MYMETA.json or META.json; run 'perl Makefile.PL' first\n" unless $meta_file;
+my $meta = $json->decode(do {
+    open my $fh, '<', $meta_file or die "$0: cannot read $meta_file: $!\n";
+    local $/; <$fh>;
+});
+
+# phase => dependency graph scope
+my %scope = (configure => 'development', build => 'development',
+             test => 'development', runtime => 'runtime');
+
+my %resolved;
+for my $phase (sort keys %scope) {
+    my $requires = $meta->{prereqs}{$phase}{requires} or next;
+    for my $module (sort keys %$requires) {
+        next if $module eq 'perl';
+        my ($dist, $version) = resolve($module, $requires->{$module});
+        next unless $dist;
+        # runtime wins when a module shows up in several phases
+        next if $resolved{$dist} && $resolved{$dist}{scope} eq 'runtime';
+        $resolved{$dist} = {
+            package_url  => "pkg:cpan/$dist" . ($version ? "\@$version" : ''),
+            relationship => 'direct',
+            scope        => $scope{$phase},
+            dependencies => [],
+        };
+    }
+}
+die "$0: no dependencies found in $meta_file\n" unless %resolved;
+
+# A module's distribution comes from MetaCPAN; its version is the installed
+# one when present (what the build actually used), else MetaCPAN's latest.
+sub resolve {
+    my ($module, $want) = @_;
+    my ($dist, $version);
+    my $res = $http->get("https://fastapi.metacpan.org/v1/module/$module");
+    if ($res->{success}) {
+        my $info = eval { $json->decode($res->{content}) } || {};
+        $dist    = $info->{distribution};
+        $version = $info->{version};
+    }
+    unless ($dist) {
+        warn "$0: cannot resolve $module via MetaCPAN, using module name\n";
+        ($dist = $module) =~ s/::/-/g;
+    }
+    my $installed = Module::Metadata->new_from_module($module);
+    $version = $installed->version . '' if $installed && $installed->version;
+    $version ||= $want && $want ne '0' ? $want : '';
+    $version =~ s/^v//;
+    return ($dist, $version);
+}
+
+my $snapshot = {
+    version => 0,
+    sha     => $ENV{GITHUB_SHA},
+    ref     => $ENV{GITHUB_REF},
+    job     => {
+        correlator => join('/', grep { defined } $ENV{GITHUB_WORKFLOW}, $ENV{GITHUB_JOB}) || 'cpan-deps',
+        id         => $ENV{GITHUB_RUN_ID} || '0',
+    },
+    detector => {
+        name    => 'perl-matrix-cpan-submission',
+        version => '1.0',
+        url     => 'https://github.com/nicomen/perl-matrix',
+    },
+    scanned   => strftime('%Y-%m-%dT%H:%M:%SZ', gmtime),
+    manifests => {
+        $O{manifest} => {
+            name     => $O{manifest},
+            file     => { source_location => $O{manifest} },
+            resolved => \%resolved,
+        },
+    },
+};
+
+if ($O{'dry-run'}) {
+    print JSON::PP->new->utf8->canonical->pretty->encode($snapshot);
+    exit 0;
+}
+
+for my $env (qw(GITHUB_TOKEN GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF)) {
+    die "$0: $env is not set\n" unless $ENV{$env};
+}
+my $api = $ENV{GITHUB_API_URL} || 'https://api.github.com';
+my $res = $http->post("$api/repos/$ENV{GITHUB_REPOSITORY}/dependency-graph/snapshots", {
+    headers => {
+        Authorization          => "Bearer $ENV{GITHUB_TOKEN}",
+        Accept                 => 'application/vnd.github+json',
+        'X-GitHub-Api-Version' => '2022-11-28',
+        'Content-Type'         => 'application/json',
+    },
+    content => $json->encode($snapshot),
+});
+die "$0: submission failed: $res->{status} $res->{reason}\n$res->{content}\n" unless $res->{success};
+my $reply = eval { $json->decode($res->{content}) } || {};
+print "submitted snapshot: $reply->{result} (", scalar keys %resolved, " dependencies)\n";
