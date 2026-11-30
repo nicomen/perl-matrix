@@ -139,9 +139,23 @@ jobs:
 ```
 
 Push a tag to release: `git tag v1.23 && git push origin v1.23`. The tag
-has to match the distribution's version, or nothing is uploaded. Add your
-PAUSE login as the repository secrets `PAUSE_USERNAME` and
-`PAUSE_PASSWORD`. Module::Install distributions work too.
+has to match the distribution's version, or nothing is uploaded.
+Module::Install distributions work too.
+
+Add your PAUSE login as repository secrets. With the GitHub CLI, put it in
+environment variables first (`read -s` keeps the password off the screen
+and out of your shell history), then set the secrets in the repository:
+
+```sh
+read -p "PAUSE username: " PAUSE_USERNAME
+read -s -p "PAUSE password: " PAUSE_PASSWORD; echo
+gh secret set PAUSE_USERNAME --body "$PAUSE_USERNAME"
+gh secret set PAUSE_PASSWORD --body "$PAUSE_PASSWORD"
+```
+
+Add `--repo owner/name` to set them from elsewhere, so one login can go
+into several repositories. Or set them under
+Settings → Secrets and variables → Actions.
 
 The distribution is built with perl 5.40; set the `perl-version` input to
 use another:
