@@ -111,6 +111,51 @@ Bugs in dists and their test suites that each environment tends to expose:
 - `s///r`, `say`, postfix deref and friends need newer perls than 5.10;
   the Linux 5.10 job catches them at compile time.
 
+## Releasing to CPAN
+
+`cpan-release.yml` builds the distribution, runs `make disttest` and
+uploads the tarball to PAUSE. Call it as a job that needs your test jobs,
+so a release only goes out when every one of them passes:
+
+```yaml
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  environments:
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+
+  release:
+    needs: environments
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    secrets: inherit
+```
+
+Push a tag to release: `git tag v1.23 && git push origin v1.23`. The tag
+has to match the distribution's version, or nothing is uploaded. Add your
+PAUSE login as the repository secrets `PAUSE_USERNAME` and
+`PAUSE_PASSWORD`. Module::Install distributions work too.
+
+The distribution is built with perl 5.40; set the `perl-version` input to
+use another:
+
+```yaml
+  release:
+    needs: environments
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    with:
+      perl-version: '5.38'
+    secrets: inherit
+```
+
 ## Dependency graph
 
 GitHub's dependency graph does not parse CPAN manifests. The
