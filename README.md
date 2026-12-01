@@ -208,7 +208,7 @@ jobs:
 GitHub's dependency graph does not parse CPAN manifests. The
 `cpan-dependency-submission.yml` workflow fills the gap through the
 [dependency submission API](https://docs.github.com/en/rest/dependency-graph/dependency-submission):
-it reads the dist's MYMETA, maps each requirement to its CPAN distribution
+it builds the tarball, reads its META.json, maps each requirement to its CPAN distribution
 via MetaCPAN, and submits them as `pkg:cpan/...` packages. They then show
 up under Insights → Dependency graph and in SBOM exports.
 

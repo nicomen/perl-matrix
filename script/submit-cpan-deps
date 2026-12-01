@@ -5,10 +5,12 @@
 #
 # Reads MYMETA.json (or META.json), maps each required module to its CPAN
 # distribution via MetaCPAN, prefers the locally installed version, and
-# submits one snapshot for Makefile.PL. Uses core modules only.
+# submits one snapshot for the file that declares them (Makefile.PL,
+# Build.PL, cpanfile or dist.ini). Uses core modules only.
 #
 # Needs: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_REF.
 # --dry-run prints the snapshot instead of submitting it.
+# --meta FILE reads the prerequisites from that META.json.
 use strict;
 use warnings;
 use JSON::PP ();
@@ -16,42 +18,35 @@ use HTTP::Tiny;
 use Module::Metadata;
 use POSIX qw(strftime);
 use Getopt::Long qw(GetOptions);
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use PerlMatrix::Prereqs qw(read_requires MANIFESTS);
 
-my %O = (manifest => 'Makefile.PL');
-GetOptions(\%O, 'dry-run', 'manifest=s') or die "usage: $0 [--dry-run] [--manifest FILE]\n";
+my %O = (manifest => (grep { -f } MANIFESTS)[0] // 'Makefile.PL');
+GetOptions(\%O, 'dry-run', 'manifest=s', 'meta=s')
+    or die "usage: $0 [--dry-run] [--manifest FILE] [--meta FILE]\n";
 
 my $json = JSON::PP->new->utf8->canonical;
 my $http = HTTP::Tiny->new(agent => 'perl-matrix-cpan-submission/1.0');
-
-my ($meta_file) = grep { -f } qw(MYMETA.json META.json);
-die "$0: no MYMETA.json or META.json; run 'perl Makefile.PL' first\n" unless $meta_file;
-my $meta = $json->decode(do {
-    open my $fh, '<', $meta_file or die "$0: cannot read $meta_file: $!\n";
-    local $/; <$fh>;
-});
 
 # phase => dependency graph scope
 my %scope = (configure => 'development', build => 'development',
              test => 'development', runtime => 'runtime');
 
 my %resolved;
-for my $phase (sort keys %scope) {
-    my $requires = $meta->{prereqs}{$phase}{requires} or next;
-    for my $module (sort keys %$requires) {
-        next if $module eq 'perl';
-        my ($dist, $version) = resolve($module, $requires->{$module});
-        next unless $dist;
-        # runtime wins when a module shows up in several phases
-        next if $resolved{$dist} && $resolved{$dist}{scope} eq 'runtime';
-        $resolved{$dist} = {
-            package_url  => "pkg:cpan/$dist" . ($version ? "\@$version" : ''),
-            relationship => 'direct',
-            scope        => $scope{$phase},
-            dependencies => [],
-        };
-    }
+for my $req (read_requires($O{meta}, sort keys %scope)) {
+    my ($dist, $version) = resolve($req->{module}, $req->{requirement});
+    next unless $dist;
+    # runtime wins when a module shows up in several phases
+    next if $resolved{$dist} && $resolved{$dist}{scope} eq 'runtime';
+    $resolved{$dist} = {
+        package_url  => "pkg:cpan/$dist" . ($version ? "\@$version" : ''),
+        relationship => 'direct',
+        scope        => $scope{ $req->{phase} },
+        dependencies => [],
+    };
 }
-die "$0: no dependencies found in $meta_file\n" unless %resolved;
+die "$0: no dependencies found\n" unless %resolved;
 
 # A module's distribution comes from MetaCPAN; its version is the installed
 # one when present (what the build actually used), else MetaCPAN's latest.

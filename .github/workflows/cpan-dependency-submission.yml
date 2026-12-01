@@ -31,24 +31,34 @@ jobs:
   submit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
-          repository: nicomen/perl-matrix
-          path: .perl-matrix
+          # dists that take their version from git tags need the history
+          fetch-depth: 0
+
+      # The scripts at this workflow's own commit, outside the workspace so
+      # no build tool mistakes them for part of the dist
+      - name: Get the perl-matrix scripts
+        env:
+          REPO: ${{ job.workflow_repository }}
+          SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q "$RUNNER_TEMP/perl-matrix"
+          git -C "$RUNNER_TEMP/perl-matrix" fetch -q --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/perl-matrix" checkout -q FETCH_HEAD
 
       - uses: shogo82148/actions-setup-perl@v1
         with:
           perl-version: ${{ inputs.perl-version }}
 
-      - name: Configure dist and install dependencies
+      # The release tarball's META.json holds the prerequisites, whatever
+      # tool builds the dist
+      - name: Build the tarball and install its dependencies
         run: |
-          cpanm --notest ExtUtils::MakeMaker
-          cpanm --notest --installdeps . || true
-          perl Makefile.PL
+          perl "$RUNNER_TEMP/perl-matrix/script/build-dist" --out "$RUNNER_TEMP/dist"
+          cpanm --notest --installdeps "$RUNNER_TEMP"/dist/*.tar.gz || true
 
       - name: Submit dependency snapshot
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: perl .perl-matrix/script/submit-cpan-deps
+        run: perl "$RUNNER_TEMP/perl-matrix/script/submit-cpan-deps" --meta "$RUNNER_TEMP/dist/META.json"
