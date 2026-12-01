@@ -227,8 +227,105 @@ jobs:
     uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@main
 ```
 
-Dependabot alerts do not cover CPAN packages; for known-vulnerability
-checks, run [CPAN::Audit](https://metacpan.org/pod/CPAN::Audit) as well.
+Dependabot alerts do not cover CPAN packages. For those, use the security
+advisories workflow below.
+
+## Security advisories
+
+`cpan-audit.yml` checks your dependencies against the
+[CPAN Security Advisory database](https://github.com/briandfoy/cpan-security-advisory),
+using [CPAN::Audit](https://metacpan.org/pod/CPAN::Audit) with the latest
+advisories on every run. It does what Dependabot does for other languages:
+
+- Each advisory shows up as an alert under Security → Code scanning,
+  pointing at the prerequisite in `Makefile.PL`. The alert closes once the
+  advisory no longer applies.
+- When raising a minimum version avoids an advisory, it opens a pull
+  request that does it, like `'Plack' => 0` becoming `'Plack' => '1.0056'`.
+  Later runs update the same pull request.
+
+A prerequisite is reported when the versions it allows include one that an
+advisory affects. `'Plack' => 0` allows every Plack ever released, so it is
+reported until the minimum is past the last fixed advisory. The whole
+dependency tree, as `cpanm --installdeps` installs it, is checked too.
+Advisories with no fixed release are reported, but no pull request can fix
+them.
+
+Prerequisites come from the release tarball's META.json, so they are the
+ones users get, whatever tool builds the dist. Pull requests change the
+line where a prerequisite is declared, in `Makefile.PL`, `Build.PL`,
+`cpanfile` or `dist.ini`. A module that Dist::Zilla's `[AutoPrereqs]`
+found is added to the `[Prereqs]` section of `dist.ini`.
+
+```yaml
+name: CPAN audit
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+jobs:
+  audit:
+    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+      security-events: write
+```
+
+The schedule matters: new advisories come out after you push.
+
+| Input | Default | Meaning |
+|-------|---------|---------|
+| `installed` | `true` | Also check the whole dependency tree |
+| `include-core` | `false` | Also check declared modules that ship with perl |
+| `exclude` | none | Advisory ids or CVEs to ignore, separated by spaces |
+| `sarif` | `true` | Upload the advisories as code scanning alerts |
+| `pull-request` | `true` | Open a pull request that raises minimums |
+| `fail` | `false` | Fail the job when there are advisories |
+| `artifact-name` | `cpan-audit` | Artifact holding the report; change it when one workflow runs the audit twice |
+| `perl-version` | `5.40` | Perl used to configure the dist |
+
+Code scanning is free on public repositories. Private repositories need
+GitHub Advanced Security; without it, set `sarif: false` and `fail: true`,
+and read the report in the job summary.
+
+Pull requests made with the default `GITHUB_TOKEN` don't start other
+workflows, so your tests won't run on them until you push to the branch.
+Pass a personal access token or app token as the `token` secret to avoid
+that:
+
+```yaml
+    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@main
+    secrets:
+      token: ${{ secrets.CPAN_AUDIT_TOKEN }}
+```
+
+The scripts run locally too. From your dist, with CPAN::Audit installed
+and perl-matrix checked out next to it:
+
+```sh
+perl ../perl-matrix/script/build-dist --out /tmp/dist
+cpanm -L local --installdeps /tmp/dist/*.tar.gz
+perl ../perl-matrix/script/cpan-audit-report --meta /tmp/dist/META.json \
+  --installed local --bumps bumps.json
+perl ../perl-matrix/script/bump-prereqs bumps.json
+```
+
+Dependabot itself still works for the actions in your workflows. Add
+`.github/dependabot.yml`:
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+```
 
 ## Notes
 

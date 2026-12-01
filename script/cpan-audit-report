@@ -1,0 +1,278 @@
+#!/usr/bin/perl
+# Check a distribution's dependencies against the CPAN Security Advisory
+# database (CPANSA::DB, via CPAN::Audit).
+#
+# Declared prerequisites (--meta FILE, MYMETA.json or META.json; see
+# script/build-dist) are reported when the versions they allow include
+# one that an advisory affects: 'Foo' => '1.2' allows every release from
+# 1.2 up. For each one it works out the lowest release that every fixed
+# advisory is fixed in, so the minimum can be raised to it.
+#
+# With --installed DIR it also checks every distribution installed in DIR,
+# such as the local/ that 'cpanm -L local --installdeps TARBALL' fills:
+# the whole dependency tree, at the versions a fresh install gets.
+#
+#   --meta FILE      read the prerequisites from this META.json
+#   --installed DIR  also check the distributions installed in DIR
+#   --sarif FILE     write the advisories as SARIF, for GitHub code scanning
+#   --bumps FILE     write { module => version } minimums to raise, as JSON
+#   --summary FILE   write a Markdown report
+#   --exclude ID     ignore an advisory id or CVE (repeatable)
+#   --include-core   also check declared modules that ship with perl
+#   --exit-zero      exit 0 even when advisories are found
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use Getopt::Long qw(GetOptions);
+use JSON::PP ();
+use Module::CoreList ();
+use version ();
+use CPAN::Audit ();
+use CPAN::Audit::Filter ();
+use CPAN::Audit::Installed ();
+use CPAN::Audit::Query ();
+use CPAN::Audit::Version ();
+use CPANSA::DB ();
+use PerlMatrix::Prereqs qw(read_requires locate_prereq MANIFESTS);
+
+my %O = (exclude => []);
+GetOptions(\%O, 'meta=s', 'installed=s', 'sarif=s', 'bumps=s', 'summary=s', 'exclude=s@',
+                'include-core', 'exit-zero')
+    or die "usage: $0 [--meta FILE] [--installed DIR] [--sarif FILE] [--bumps FILE] [--summary FILE]"
+         . " [--exclude ID]... [--include-core] [--exit-zero]\n";
+
+my $db     = CPANSA::DB->db;
+my $query  = CPAN::Audit::Query->new(db => $db);
+my $filter = CPAN::Audit::Filter->new(exclude => $O{exclude});
+
+sub advisories {
+    my ($dist, $range) = @_;
+    my @adv = sort { $a->{id} cmp $b->{id} }
+              grep { !$filter->excludes($_) } $query->advisories_for($dist, $range);
+    return @adv;
+}
+
+sub has_fix {
+    my ($adv) = @_;
+    my $f = $adv->{fixed_versions};
+    return ref $f ? scalar(grep { defined && length } @$f) : defined $f && length $f;
+}
+
+sub vparse { my $v = eval { version->parse($_[0]) }; $v }
+
+# CPAN::Meta requirement ('0', '1.2', '>= 1.2, < 2') to a CPAN::Audit range.
+sub to_range {
+    my ($req) = @_;
+    return '>0' if !defined $req || $req eq '' || $req eq '0';
+    (my $r = $req) =~ s/\s+//g;
+    return $r =~ /^v?[\d._]+$/ ? ">=$r" : $r;
+}
+
+# The lowest release in $range from which on no fixed advisory applies.
+# Advisories without a fixed release can't be avoided by upgrading, so they
+# don't count here; they are reported as not fixed yet.
+sub lowest_fix {
+    my ($dist, $range) = @_;
+    my @releases = sort { $a->[1] <=> $b->[1] }
+                   grep { defined $_->[1] }
+                   map  { [ $_->{version}, vparse($_->{version}) ] }
+                   @{ $db->{dists}{$dist}{versions} || [] };
+    for my $r (@releases) {
+        next unless CPAN::Audit::Version->in_range($r->[0], $range);
+        return $r->[0] unless grep { has_fix($_) } advisories($dist, ">=$r->[0]");
+    }
+    return;
+}
+
+sub finding {
+    my (%f) = @_;
+    my @adv = advisories($f{dist}, $f{range}) or return;
+    $f{advisories} = \@adv;
+    $f{unfixed}    = grep { !has_fix($_) } @adv;
+    $f{fix}        = grep({ has_fix($_) } @adv) ? lowest_fix($f{dist}, $f{fix_range} // $f{range}) : undef;
+    $f{main}       = $db->{dists}{$f{dist}}{main_module} || $f{module};
+    return \%f;
+}
+
+# ── declared prerequisites ──────────────────────────────────────────────────
+# A dist named by several modules or phases is checked once, at the highest
+# minimum any of them declares: that is the lowest version it can get.
+my @requires = read_requires($O{meta}, qw(runtime configure build test));
+warn "$0: no prerequisites declared\n" unless @requires;
+my (%direct, @order);
+for my $req (@requires) {
+    my $module = $req->{module};
+    my $dist   = $db->{module2dist}{$module} or next;
+    next if !$O{'include-core'} && Module::CoreList::is_core($module);
+    my $min = vparse($req->{requirement} =~ /^v?[\d._]+$/ ? $req->{requirement} : undef);
+    my $cur = $direct{$dist};
+    if (!$cur) {
+        push @order, $dist;
+    }
+    elsif (!defined $min || (defined $cur->{min} && $cur->{min} >= $min)) {
+        next;
+    }
+    $direct{$dist} = { %$req, min => $min };
+}
+
+my @findings;
+for my $dist (@order) {
+    my $req = $direct{$dist};
+    my ($file, $line) = locate_prereq($req->{module});
+    push @findings, finding(
+        kind => 'declared', dist => $dist, module => $req->{module},
+        phase => $req->{phase}, requirement => $req->{requirement},
+        range => to_range($req->{requirement}), file => $file, line => $line,
+    ) // ();
+}
+
+# ── installed dependency tree ───────────────────────────────────────────────
+if ($O{installed}) {
+    die "$0: $O{installed} is not a directory\n" unless -d $O{installed};
+    my ($manifest) = grep { -f } MANIFESTS;
+    for my $dep (sort { $a->{dist} cmp $b->{dist} }
+                 CPAN::Audit::Installed->new(db => $db)->find($O{installed})) {
+        next if $direct{ $dep->{dist} };    # reported above, at its declared minimum
+        push @findings, finding(
+            kind => 'installed', dist => $dep->{dist},
+            module => $db->{dists}{ $dep->{dist} }{main_module} || $dep->{dist},
+            phase => 'dependency', requirement => "== $dep->{version}",
+            range => "==$dep->{version}", fix_range => ">=$dep->{version}", file => $manifest // 'Makefile.PL', line => 1,
+        ) // ();
+    }
+}
+
+# Only declared prerequisites can be raised; release numbers follow the
+# main module's version, so the bump goes on the main module.
+my %bumps = map  { $_->{main} => $_->{fix} }
+            grep { $_->{kind} eq 'declared' && defined $_->{fix} } @findings;
+
+# ── reports ─────────────────────────────────────────────────────────────────
+
+my $json  = JSON::PP->new->utf8->canonical->pretty;
+my $total = 0;
+$total += @{ $_->{advisories} } for @findings;
+
+sub write_file {
+    my ($file, $content) = @_;
+    open my $fh, '>:raw', $file or die "$0: cannot write $file: $!\n";
+    print {$fh} $content;
+    close $fh or die "$0: cannot write $file: $!\n";
+}
+
+sub one_line { (my $s = $_[0] // '') =~ s/\s+/ /g; $s =~ s/^ | $//g; $s }
+sub severity { lc($_[0]{severity} || '') || 'unknown' }
+sub cves     { my @c = @{ $_[0]{cves} || [] }; @c ? ' (' . join(', ', @c) . ')' : '' }
+
+sub what {
+    my ($f) = @_;
+    return $f->{kind} eq 'declared'
+        ? "$f->{module} $f->{requirement} ($f->{dist}, $f->{phase})"
+        : "$f->{dist} $f->{requirement} (installed as a dependency)";
+}
+
+sub advice {
+    my ($f) = @_;
+    my @say;
+    if (defined $f->{fix}) {
+        push @say, $f->{kind} eq 'declared'
+            ? "Require $f->{main} $f->{fix} or later."
+            : "$f->{fix} fixes it; find what holds $f->{dist} back.";
+    }
+    push @say, "No release fixes $f->{unfixed} of them yet." if $f->{unfixed};
+    return join ' ', @say;
+}
+
+for my $f (@findings) {
+    print "$f->{file}:$f->{line}: ", what($f), "\n";
+    printf "    %s%s [%s] %s\n", $_->{id}, cves($_), severity($_), one_line($_->{description})
+        for @{ $f->{advisories} };
+    print '    ', advice($f), "\n";
+}
+print $total
+    ? "$total advisor" . ($total == 1 ? 'y' : 'ies') . ' in ' . scalar(@findings) . " dependencies\n"
+    : "No advisories for the dependencies\n";
+
+write_file($O{bumps}, $json->encode(\%bumps)) if $O{bumps};
+
+if ($O{summary}) {
+    my $md = "## CPAN security advisories\n\n";
+    if (!@findings) {
+        $md .= "No advisories for the dependencies.\n";
+    }
+    else {
+        $md .= "| Dependency | Version | Advisory | Severity | Fixed in |\n"
+             . "|---|---|---|---|---|\n";
+        for my $f (@findings) {
+            for my $adv (@{ $f->{advisories} }) {
+                my $ref = $adv->{references} && $adv->{references}[0];
+                $md .= sprintf "| %s (%s) | %s | %s%s | %s | %s |\n",
+                    $f->{kind} eq 'declared' ? $f->{module} : $f->{dist}, $f->{phase},
+                    $f->{requirement}, ($ref ? "[$adv->{id}]($ref)" : $adv->{id}), cves($adv),
+                    severity($adv), has_fix($adv) ? $f->{fix} // '?' : 'not fixed yet';
+            }
+        }
+    }
+    write_file($O{summary}, $md);
+}
+
+if ($O{sarif}) {
+    my %level = (critical => 'error', high => 'error', medium => 'warning',
+                 moderate => 'warning', low => 'note', minor => 'note');
+    my %score = (critical => '9.5', high => '8.0', medium => '5.5',
+                 moderate => '5.5', low => '2.0', minor => '2.0');
+    my (%rules, @results);
+    for my $f (@findings) {
+        for my $adv (@{ $f->{advisories} }) {
+            my $sev  = severity($adv);
+            my $desc = one_line($adv->{description});
+            my @refs = @{ $adv->{references} || [] };
+            my @aff  = ref $adv->{affected_versions} ? @{ $adv->{affected_versions} } : ($adv->{affected_versions} // '?');
+            $rules{ $adv->{id} } //= {
+                id               => $adv->{id},
+                name             => $adv->{id},
+                shortDescription => { text => "$adv->{distribution}: " . substr($desc, 0, 200) },
+                fullDescription  => { text => $desc . cves($adv) },
+                (@refs ? (helpUri => $refs[0]) : ()),
+                help => {
+                    text     => join("\n", $desc . cves($adv), '', @refs),
+                    markdown => join("\n", $desc . cves($adv), '', map { "- <$_>" } @refs),
+                },
+                defaultConfiguration => { level => $level{$sev} || 'warning' },
+                properties => {
+                    tags => [ 'security', 'cpan', 'dependency' ],
+                    ($score{$sev} ? ('security-severity' => $score{$sev}) : ()),
+                },
+            };
+            push @results, {
+                ruleId  => $adv->{id},
+                level   => $level{$sev} || 'warning',
+                message => { text => sprintf '%s: %s affects %s %s. %s %s',
+                    what($f), $adv->{id}, $f->{dist}, join(', ', @aff), $desc,
+                    has_fix($adv) ? advice($f) : 'No release fixes it yet.' },
+                locations => [ { physicalLocation => {
+                    artifactLocation => { uri => $f->{file} },
+                    region           => { startLine => $f->{line} },
+                } } ],
+                partialFingerprints => { 'cpanAdvisory/v1' => "$f->{dist}/$adv->{id}" },
+            };
+        }
+    }
+    write_file($O{sarif}, $json->encode({
+        '$schema' => 'https://json.schemastore.org/sarif-2.1.0.json',
+        version   => '2.1.0',
+        runs      => [ {
+            tool => { driver => {
+                name           => 'CPAN::Audit',
+                version        => "$CPAN::Audit::VERSION",
+                informationUri => 'https://metacpan.org/dist/CPAN-Audit',
+                rules          => [ map { $rules{$_} } sort keys %rules ],
+                properties     => { cpansa_db => "$CPANSA::DB::VERSION" },
+            } },
+            results => \@results,
+        } ],
+    }));
+}
+
+exit($total && !$O{'exit-zero'} ? 1 : 0);

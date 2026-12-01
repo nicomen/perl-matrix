@@ -1,0 +1,30 @@
+#!/usr/bin/perl
+# Raise prerequisite minimums where they are declared (Makefile.PL,
+# Build.PL, cpanfile or dist.ini), from the JSON that
+# 'cpan-audit-report --bumps FILE' writes: { "Module::Name": "1.23", ... }.
+#
+# Prints one line per module. Exits 1 when a module's declaration could
+# not be found or rewritten, so it needs changing by hand.
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::Bin/lib";
+use JSON::PP ();
+use PerlMatrix::Prereqs qw(set_minimum);
+
+my $file = shift or die "usage: $0 BUMPS.json\n";
+open my $fh, '<:raw', $file or die "$0: cannot read $file: $!\n";
+my $bumps = JSON::PP->new->utf8->decode(do { local $/; <$fh> });
+
+my $missed = 0;
+for my $module (sort keys %$bumps) {
+    my $version = $bumps->{$module};
+    if (my $changed = set_minimum($module, $version)) {
+        print "$changed: $module $version\n";
+    }
+    else {
+        print "not changed: $module $version (add it by hand)\n";
+        $missed++;
+    }
+}
+exit($missed ? 1 : 0);
