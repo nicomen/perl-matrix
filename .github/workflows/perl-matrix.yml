@@ -3,8 +3,11 @@
 # Covers the environments that show up on CPAN Testers: Linux across old and
 # modern perls, Windows (Strawberry), FreeBSD and Solaris with their stock
 # perls, and Cygwin.
-# Every job runs `cpanm --installdeps`, then `perl Makefile.PL && make &&
-# make test`, like the smokers do.
+#
+# One job builds the release tarball with the author's tool (Dist::Zilla,
+# Minilla, Module::Build::Tiny, Module::Build or ExtUtils::MakeMaker; see
+# script/build-dist). Every other job tests that tarball the way smokers
+# do: `cpanm --installdeps`, then `cpanm --test-only`.
 #
 # Use it from another repository:
 #
@@ -13,9 +16,6 @@
 #       uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
 #       with:
 #         extra-modules: Moo    # optional test deps your suite can use
-#
-# or copy this file and call it locally with
-# `uses: ./.github/workflows/perl-matrix.yml`.
 
 name: Perl environment matrix
 
@@ -46,12 +46,69 @@ on:
         description: JSON array of perl versions for the Windows (Strawberry) matrix ("[]" disables the job)
         type: string
         default: '["5.38","5.40"]'
+      build-perl-version:
+        description: Perl used to build the release tarball
+        type: string
+        default: '5.40'
+      artifact-name:
+        description: Name of the artifact that holds the tarball; change it when one workflow runs this more than once
+        type: string
+        default: perl-matrix-dist
+    outputs:
+      tarball:
+        description: File name of the tested tarball, in the artifact
+        value: ${{ jobs.dist.outputs.tarball }}
+      artifact:
+        description: Name of the artifact that holds the tested tarball and its META.json
+        value: ${{ inputs.artifact-name }}
+      version:
+        description: The distribution's version
+        value: ${{ jobs.dist.outputs.version }}
 
 env:
   AUTOMATED_TESTING: 1
 
 jobs:
+  dist:
+    runs-on: ubuntu-latest
+    name: Build the tarball
+    outputs:
+      tarball: ${{ steps.build.outputs.file }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # dists that take their version from git tags need the history
+          fetch-depth: 0
+
+      # The scripts at this workflow's own commit, outside the workspace so
+      # no build tool mistakes them for part of the dist
+      - name: Get the perl-matrix scripts
+        env:
+          REPO: ${{ job.workflow_repository }}
+          SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q "$RUNNER_TEMP/perl-matrix"
+          git -C "$RUNNER_TEMP/perl-matrix" fetch -q --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/perl-matrix" checkout -q FETCH_HEAD
+
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: ${{ inputs.build-perl-version }}
+
+      - name: Build
+        id: build
+        run: |
+          perl "$RUNNER_TEMP/perl-matrix/script/build-dist" --out "$RUNNER_TEMP/dist"
+          echo "file=$(basename "$RUNNER_TEMP"/dist/*.tar.gz)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/dist/
+
   linux:
+    needs: dist
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -60,8 +117,13 @@ jobs:
 
     name: Linux perl ${{ matrix.perl }}
 
+    env:
+      TARBALL: ${{ needs.dist.outputs.tarball }}
+
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
 
       - name: Set up Perl
         uses: shogo82148/actions-setup-perl@v1
@@ -73,17 +135,15 @@ jobs:
           # old perls bundle an ExtUtils::MakeMaker too old to write MYMETA,
           # which leaves `cpanm --installdeps` with nothing to install
           cpanm --notest ExtUtils::MakeMaker
-          cpanm --notest --installdeps .
+          cpanm --notest --installdeps "./$TARBALL"
           mods='${{ inputs.extra-modules }}'
           [ -z "$mods" ] || cpanm --notest $mods
 
-      - name: Build and test
-        run: |
-          perl Makefile.PL
-          make
-          make test
+      - name: Test
+        run: cpanm --test-only --verbose "./$TARBALL"
 
   windows:
+    needs: dist
     if: ${{ inputs.windows-perl-versions != '[]' }}
     runs-on: windows-latest
     strategy:
@@ -93,8 +153,13 @@ jobs:
 
     name: Windows Strawberry perl ${{ matrix.perl }}
 
+    env:
+      TARBALL: ${{ needs.dist.outputs.tarball }}
+
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
 
       - name: Set up Perl
         uses: shogo82148/actions-setup-perl@v1
@@ -106,15 +171,16 @@ jobs:
       # (configure ends with "No MYMETA file"), so stay in PowerShell
       - name: Install dependencies
         run: |
-          cpanm --notest --installdeps .
+          cpanm --notest --installdeps ".\$env:TARBALL"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $mods = '${{ inputs.extra-modules }}'.Trim()
           if ($mods) { cpanm --notest $mods.Split(' ') }
 
-      - name: Build and test
-        run: perl Makefile.PL && gmake && gmake test
+      - name: Test
+        run: cpanm --test-only --verbose ".\$env:TARBALL"
 
   freebsd:
+    needs: dist
     if: ${{ inputs.freebsd-releases != '[]' }}
     runs-on: ubuntu-latest
     strategy:
@@ -125,7 +191,9 @@ jobs:
     name: FreeBSD ${{ matrix.release }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
 
       - name: Test on FreeBSD
         uses: vmactions/freebsd-vm@v1
@@ -136,27 +204,26 @@ jobs:
             pkg install -y perl5 p5-App-cpanminus
           run: |
             set -e
-            cpanm --notest --installdeps .
+            tarball=./${{ needs.dist.outputs.tarball }}
+            cpanm --notest --installdeps "$tarball"
             mods='${{ inputs.extra-modules }}'
             [ -z "$mods" ] || cpanm --notest $mods
-            perl Makefile.PL
-            make
-            make test
+            cpanm --test-only --verbose "$tarball"
 
   cygwin:
+    needs: dist
     if: ${{ inputs.cygwin }}
     runs-on: windows-latest
     name: Cygwin perl
 
     env:
       CYGWIN: winsymlinks:native
+      TARBALL: ${{ needs.dist.outputs.tarball }}
 
     steps:
-      - name: Keep LF line endings on checkout
-        run: git config --global core.autocrlf input
-        shell: bash
-
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
 
       - name: Set up Cygwin
         uses: cygwin/cygwin-install-action@v4
@@ -169,24 +236,26 @@ jobs:
           set -e
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           curl -fsSL https://cpanmin.us -o /tmp/cpanm
-          perl /tmp/cpanm --notest --installdeps . || {
+          dump_logs() {
             echo '===== cpanm build.log(s) ====='
             cat "$HOME"/.cpanm/work/*/build.log
             exit 1
           }
+          perl /tmp/cpanm --notest --installdeps "./$TARBALL" || dump_logs
           mods='${{ inputs.extra-modules }}'
           [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
-          perl Makefile.PL
-          make
-          make test
+          perl /tmp/cpanm --test-only --verbose "./$TARBALL"
 
   solaris:
+    needs: dist
     if: ${{ inputs.solaris }}
     runs-on: ubuntu-latest
     name: Solaris 11.4
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact-name }}
 
       - name: Test on Solaris
         uses: vmactions/solaris-vm@v1
@@ -200,9 +269,8 @@ jobs:
             # Solaris tar mishandles pax headers in some CPAN tarballs;
             # put GNU tar first
             PATH=/usr/gnu/bin:$PATH; export PATH
-            perl /tmp/cpanm --notest --installdeps .
+            tarball=./${{ needs.dist.outputs.tarball }}
+            perl /tmp/cpanm --notest --installdeps "$tarball"
             mods='${{ inputs.extra-modules }}'
             [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
-            perl Makefile.PL
-            make
-            make test
+            perl /tmp/cpanm --test-only --verbose "$tarball"

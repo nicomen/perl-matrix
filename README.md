@@ -1,8 +1,8 @@
 # perl-matrix
 
 A reusable GitHub Actions workflow that tests a Perl distribution the way
-CPAN smokers do: `cpanm --installdeps .`, then
-`perl Makefile.PL && make && make test`.
+CPAN smokers do. It builds the release tarball once, then every job runs
+`cpanm --installdeps` and `cpanm --test-only` on that tarball.
 
 It covers the environments that show up on CPAN Testers: Linux across old
 and modern perls (5.10 through 5.44), Windows (Strawberry Perl), FreeBSD
@@ -27,13 +27,35 @@ jobs:
     uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
 ```
 
-The distribution needs a `Makefile.PL` (ExtUtils::MakeMaker).
+The tarball is built with the tool the repository uses, found by which
+file is there:
+
+| File | Build |
+|------|-------|
+| `dist.ini` | `dzil build`, after installing its author deps |
+| `minil.toml` | `minil dist` |
+| `Build.PL` using Module::Build::Tiny | `mbtiny distdir`, then tar |
+| `Build.PL` | `perl Build.PL && ./Build dist` |
+| `Makefile.PL` | `perl Makefile.PL && make dist` (Module::Install too) |
+
+Testing the tarball also catches files missing from it, which otherwise
+only CPAN Testers sees. It is built once, on Linux, as on CPAN.
+
+The build runs on a clean runner, without your home directory. A
+Dist::Zilla setup that needs `~/.dzil/config.ini` (for example for
+`[%User]` or an author from your global config), or a plugin bundle that
+is not on CPAN, will not build. Put the author in `dist.ini` and use
+bundles from CPAN.
 
 `@main` follows this repository. Pin a commit if you want your CI frozen:
 
 ```yaml
     uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@<sha>
 ```
+
+The workflows fetch their scripts from the same commit, so a pinned
+workflow keeps its scripts too. They are fetched outside your checkout,
+so nothing from this repository ends up in your tarball.
 
 ## Inputs
 
@@ -47,6 +69,8 @@ All optional:
 | `extra-modules` | none | Extra CPAN modules to install beyond declared deps |
 | `cygwin` | `true` | Run the Cygwin job |
 | `solaris` | `true` | Run the Solaris job |
+| `build-perl-version` | `5.40` | Perl that builds the tarball |
+| `artifact-name` | `perl-matrix-dist` | Artifact holding the tarball; change it when one workflow runs the matrix twice |
 
 ```yaml
 jobs:

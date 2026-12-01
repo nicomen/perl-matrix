@@ -1,0 +1,110 @@
+#!/usr/bin/perl
+# Build a distribution's release tarball with the tool its author uses, so
+# every job can test (and release) the same file a CPAN smoker gets.
+#
+#   dist.ini                    dzil build
+#   minil.toml                  minil dist
+#   Build.PL (Module::Build::Tiny, no minil.toml)
+#                               mbtiny distdir, then tar
+#   Build.PL                    perl Build.PL && ./Build dist
+#   Makefile.PL                 perl Makefile.PL && make dist
+#
+# Installs the tool and its plugins with cpanm first. Puts the tarball and
+# its metadata, as META.json, in --out (default: dist/). On GitHub Actions
+# it also sets the outputs tarball, name and version.
+#
+#   --out DIR      where to put the tarball and META.json
+#   --no-install   don't install the build tool with cpanm
+use strict;
+use warnings;
+use File::Basename qw(basename);
+use File::Copy qw(move);
+use File::Path qw(make_path remove_tree);
+use File::Temp qw(tempdir);
+use Getopt::Long qw(GetOptions);
+use CPAN::Meta ();
+
+my %O = (out => 'dist', install => 1);
+GetOptions(\%O, 'out=s', 'install!') or die "usage: $0 [--out DIR] [--no-install]\n";
+
+sub run {
+    my ($cmd) = @_;
+    print "+ $cmd\n";
+    system($cmd) == 0 or die "$0: '$cmd' failed\n";
+}
+
+sub cpanm { run("cpanm --notest @_") if $O{install} }
+
+sub slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return '';
+    local $/;
+    return <$fh>;
+}
+
+my %before = map { $_ => 1 } glob '*.tar.gz';
+
+if (-f 'dist.ini') {
+    cpanm('Dist::Zilla');
+    run('dzil authordeps --missing | cpanm --notest') if $O{install};
+    run('dzil build');
+}
+elsif (-f 'minil.toml') {
+    cpanm('Minilla');
+    # minil dist runs the test suite, which needs the dependencies
+    cpanm('--installdeps .');
+    run('minil dist');
+}
+elsif (-f 'Build.PL' && slurp('Build.PL') =~ /Module::Build::Tiny/) {
+    cpanm('App::ModuleBuildTiny');
+    # 'mbtiny dist' refuses to build until Changes has an entry for the
+    # current version, which is only true at release time. distdir doesn't
+    # check, so pack the directory it writes.
+    my %dirs = map { $_ => 1 } grep { -d } glob '*';
+    run('mbtiny distdir');
+    my ($dir) = grep { -d && !$dirs{$_} } glob '*';
+    die "$0: 'mbtiny distdir' made no directory\n" unless $dir;
+    run("tar -czf '$dir.tar.gz' '$dir'");
+    remove_tree($dir);
+}
+elsif (-f 'Build.PL') {
+    cpanm('Module::Build');
+    run('perl Build.PL');
+    run('./Build manifest') unless -f 'MANIFEST';
+    run('./Build dist');
+}
+elsif (-f 'Makefile.PL') {
+    # old perls bundle an ExtUtils::MakeMaker too old to write MYMETA
+    cpanm('ExtUtils::MakeMaker');
+    # Module::Install dists write inc/ when the author builds them
+    cpanm('Module::Install') if slurp('Makefile.PL') =~ /inc::Module::Install/;
+    run('perl Makefile.PL');
+    # some dists keep no MANIFEST in git and generate it at release
+    run('make manifest') unless -f 'MANIFEST';
+    run('make dist');
+}
+else {
+    die "$0: no dist.ini, minil.toml, Build.PL or Makefile.PL\n";
+}
+
+my ($tarball) = sort { -M $a <=> -M $b } grep { !$before{$_} } glob '*.tar.gz';
+die "$0: the build made no .tar.gz\n" unless $tarball;
+
+# The metadata as released: META.json, or META.yml from older tools.
+my $tmp = tempdir(CLEANUP => 1);
+run("tar -xzf '$tarball' -C '$tmp'");
+my ($meta_file) = (glob("$tmp/*/META.json"), glob("$tmp/*/META.yml"));
+die "$0: $tarball has no META.json or META.yml\n" unless $meta_file;
+my $meta = CPAN::Meta->load_file($meta_file);
+
+make_path($O{out});
+my $dest = "$O{out}/" . basename($tarball);
+move($tarball, $dest) or die "$0: cannot move $tarball to $O{out}: $!\n";
+$meta->save("$O{out}/META.json");
+
+printf "built %s %s: %s\n", $meta->name, $meta->version, $dest;
+
+if (my $out = $ENV{GITHUB_OUTPUT}) {
+    open my $fh, '>>', $out or die "$0: cannot write $out: $!\n";
+    print {$fh} "tarball=$dest\n", 'name=', $meta->name, "\n", 'version=', $meta->version, "\n";
+}
