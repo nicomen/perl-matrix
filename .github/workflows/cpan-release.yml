@@ -1,4 +1,10 @@
-# Reusable workflow: builds the distribution and uploads it to PAUSE.
+# Reusable workflow: uploads the distribution's tarball to PAUSE.
+#
+# Given an artifact (perl-matrix.yml's artifact output), it uploads the
+# tarball those jobs tested, or fails if the artifact is missing. Without
+# one it builds a tarball with script/build-dist (any of Dist::Zilla,
+# Minilla, Module::Build::Tiny, Module::Build or ExtUtils::MakeMaker) and
+# tests it on one perl first.
 #
 # Call it from the workflow that runs your tests, as a job that needs every
 # test job, so a release only goes out when they all pass:
@@ -15,6 +21,8 @@
 #       needs: environments
 #       if: startsWith(github.ref, 'refs/tags/v')
 #       uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+#       with:
+#         artifact: ${{ needs.environments.outputs.artifact }}
 #       secrets: inherit
 #
 # The tag must match the distribution's version: v1.23 releases 1.23.
@@ -29,6 +37,10 @@ on:
         description: Perl used to build the distribution
         type: string
         default: '5.40'
+      artifact:
+        description: Artifact with the tested tarball (perl-matrix.yml's artifact output); without it, build and test one here
+        type: string
+        default: ''
     secrets:
       PAUSE_USERNAME:
         required: true
@@ -40,41 +52,55 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        if: inputs.artifact == ''
+        with:
+          # dists that take their version from git tags need the history
+          fetch-depth: 0
+
+      # The scripts at this workflow's own commit, outside the workspace so
+      # no build tool mistakes them for part of the dist
+      - name: Get the perl-matrix scripts
+        if: inputs.artifact == ''
+        env:
+          REPO: ${{ job.workflow_repository }}
+          SHA: ${{ job.workflow_sha }}
+        run: |
+          git init -q "$RUNNER_TEMP/perl-matrix"
+          git -C "$RUNNER_TEMP/perl-matrix" fetch -q --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/perl-matrix" checkout -q FETCH_HEAD
 
       - uses: shogo82148/actions-setup-perl@v1
         with:
           perl-version: ${{ inputs.perl-version }}
 
-      - name: Install dependencies
+      - name: Fetch the tested tarball
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/dist
+
+      - name: Build and test the tarball
+        if: inputs.artifact == ''
         run: |
-          cpanm --notest ExtUtils::MakeMaker CPAN::Uploader
-          # Module::Install dists write inc/ when the author builds them
-          if grep -q 'inc::Module::Install' Makefile.PL; then
-            cpanm --notest Module::Install
-          fi
-          cpanm --notest --installdeps .
+          perl "$RUNNER_TEMP/perl-matrix/script/build-dist" --out "$RUNNER_TEMP/dist"
+          tarball=$(ls "$RUNNER_TEMP"/dist/*.tar.gz)
+          cpanm --notest --installdeps "$tarball"
+          cpanm --test-only "$tarball"
 
       - name: Check the tag matches the version
         run: |
-          perl Makefile.PL
-          version=$(perl -ne 'print $1 if /^VERSION = (\S+)/' Makefile)
+          version=$(perl -MCPAN::Meta -e 'print CPAN::Meta->load_file(shift)->version' "$RUNNER_TEMP/dist/META.json")
           tag=${GITHUB_REF_NAME#v}
           if [ "$tag" != "${version#v}" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match the distribution version $version"
             exit 1
           fi
 
-      - name: Build and test the tarball
-        run: |
-          # some dists keep no MANIFEST in git and generate it at release
-          [ -f MANIFEST ] || make manifest
-          make disttest
-          make dist
-
       - name: Upload to PAUSE
         env:
           PAUSE_USERNAME: ${{ secrets.PAUSE_USERNAME }}
           PAUSE_PASSWORD: ${{ secrets.PAUSE_PASSWORD }}
         run: |
-          dist=$(perl -ne 'print $1 if /^DISTVNAME = (\S+)/' Makefile)
-          cpan-upload -u "$PAUSE_USERNAME" -p "$PAUSE_PASSWORD" "$dist.tar.gz"
+          cpanm --notest CPAN::Uploader
+          cpan-upload -u "$PAUSE_USERNAME" -p "$PAUSE_PASSWORD" "$RUNNER_TEMP"/dist/*.tar.gz

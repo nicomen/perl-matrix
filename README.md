@@ -137,9 +137,10 @@ Bugs in dists and their test suites that each environment tends to expose:
 
 ## Releasing to CPAN
 
-`cpan-release.yml` builds the distribution, runs `make disttest` and
-uploads the tarball to PAUSE. Call it as a job that needs your test jobs,
-so a release only goes out when every one of them passes:
+`cpan-release.yml` uploads a tarball to PAUSE. Call it as a job that needs
+your test jobs, so a release only goes out when every one of them passes,
+and pass it their `artifact` output: it then uploads the exact tarball
+they tested.
 
 ```yaml
 name: Test
@@ -159,12 +160,18 @@ jobs:
     needs: environments
     if: startsWith(github.ref, 'refs/tags/v')
     uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    with:
+      artifact: ${{ needs.environments.outputs.artifact }}
     secrets: inherit
 ```
 
 Push a tag to release: `git tag v1.23 && git push origin v1.23`. The tag
 has to match the distribution's version, or nothing is uploaded.
-Module::Install distributions work too.
+
+The workflow only uploads the tarball. Your tool's release steps don't
+run: Dist::Zilla's `[Git::Tag]`, `[NextRelease]` and other release
+plugins, `minil release`, and `mbtiny`'s check for a Changes entry. Do
+those before you push the tag.
 
 Add your PAUSE login as repository secrets. With the GitHub CLI, put it in
 environment variables first (`read -s` keeps the password off the screen
@@ -181,16 +188,18 @@ Add `--repo owner/name` to set them from elsewhere, so one login can go
 into several repositories. Or set them under
 Settings → Secrets and variables → Actions.
 
-The distribution is built with perl 5.40; set the `perl-version` input to
-use another:
+Without `artifact`, it builds and tests the tarball itself, on Linux with
+perl 5.40 only (`perl-version` picks another perl), so it also works on
+its own in a workflow that only runs on tags:
 
 ```yaml
+on:
+  push:
+    tags: [ 'v*' ]
+
+jobs:
   release:
-    needs: environments
-    if: startsWith(github.ref, 'refs/tags/v')
     uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
-    with:
-      perl-version: '5.38'
     secrets: inherit
 ```
 
