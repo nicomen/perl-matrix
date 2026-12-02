@@ -102,7 +102,7 @@ jobs:
           perl "$RUNNER_TEMP/perl-matrix/script/build-dist" --out "$RUNNER_TEMP/dist"
           echo "file=$(basename "$RUNNER_TEMP"/dist/*.tar.gz)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/dist/
@@ -121,7 +121,7 @@ jobs:
       TARBALL: ${{ needs.dist.outputs.tarball }}
 
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 
@@ -157,7 +157,7 @@ jobs:
       TARBALL: ${{ needs.dist.outputs.tarball }}
 
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 
@@ -191,7 +191,7 @@ jobs:
     name: FreeBSD ${{ matrix.release }}
 
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 
@@ -221,7 +221,7 @@ jobs:
       TARBALL: ${{ needs.dist.outputs.tarball }}
 
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 
@@ -253,7 +253,7 @@ jobs:
     name: Solaris 11.4
 
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 

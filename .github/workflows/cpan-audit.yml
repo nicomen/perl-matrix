@@ -154,7 +154,7 @@ jobs:
           sarif_file: ${{ runner.temp }}/cpan-audit/cpan-audit.sarif
           category: cpan-audit
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/cpan-audit/
@@ -191,7 +191,7 @@ jobs:
           git -C "$RUNNER_TEMP/perl-matrix" fetch -q --depth 1 "https://github.com/$REPO" "$SHA"
           git -C "$RUNNER_TEMP/perl-matrix" checkout -q FETCH_HEAD
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/cpan-audit
