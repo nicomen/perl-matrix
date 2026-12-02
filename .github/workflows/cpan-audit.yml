@@ -18,7 +18,7 @@
 #     workflow_dispatch:
 #   jobs:
 #     audit:
-#       uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@main
+#       uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@v1
 #       permissions:
 #         contents: write
 #         pull-requests: write

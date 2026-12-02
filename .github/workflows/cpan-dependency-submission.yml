@@ -12,7 +12,7 @@
 #     contents: write
 #   jobs:
 #     cpan:
-#       uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@main
+#       uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@v1
 
 name: CPAN dependency submission
 

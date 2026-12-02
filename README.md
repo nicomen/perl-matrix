@@ -24,7 +24,7 @@ on:
 
 jobs:
   environments:
-    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
 ```
 
 The tarball is built with the tool the repository uses, found by which
@@ -47,10 +47,11 @@ Dist::Zilla setup that needs `~/.dzil/config.ini` (for example for
 is not on CPAN, will not build. Put the author in `dist.ini` and use
 bundles from CPAN.
 
-`@main` follows this repository. Pin a commit if you want your CI frozen:
+`@v1` gets every release without breaking changes. Pin a release or a
+commit if you want your CI frozen:
 
 ```yaml
-    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@<sha>
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1.0.0
 ```
 
 The workflows fetch their scripts from the same commit, so a pinned
@@ -75,7 +76,7 @@ All optional:
 ```yaml
 jobs:
   environments:
-    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
     with:
       extra-modules: Moo
       solaris: false
@@ -154,12 +155,12 @@ on:
 
 jobs:
   environments:
-    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
 
   release:
     needs: environments
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@v1
     with:
       artifact: ${{ needs.environments.outputs.artifact }}
     secrets: inherit
@@ -199,7 +200,7 @@ on:
 
 jobs:
   release:
-    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@v1
     secrets: inherit
 ```
 
@@ -224,7 +225,7 @@ permissions:
 
 jobs:
   cpan:
-    uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-dependency-submission.yml@v1
 ```
 
 Dependabot alerts do not cover CPAN packages. For those, use the security
@@ -269,7 +270,7 @@ on:
 
 jobs:
   audit:
-    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@v1
     permissions:
       contents: write
       pull-requests: write
@@ -299,7 +300,7 @@ Pass a personal access token or app token as the `token` secret to avoid
 that:
 
 ```yaml
-    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-audit.yml@v1
     secrets:
       token: ${{ secrets.CPAN_AUDIT_TOKEN }}
 ```

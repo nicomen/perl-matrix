@@ -13,7 +13,7 @@
 #
 #   jobs:
 #     environments:
-#       uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+#       uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
 #       with:
 #         extra-modules: Moo    # optional test deps your suite can use
 
