@@ -254,12 +254,17 @@ jobs:
             fetch -o /tmp/cpanm https://cpanmin.us
           run: |
             set -e
-            perl -v | sed -n 2p
+            # only the default perl5 package installs a plain "perl"
+            v='${{ env.PERL_VERSION }}'
+            if [ "$v" = system ]; then perl=perl
+            else perl=$(pkg info -l "perl$v" | awk '$1 ~ /\/bin\/perl5[.0-9]+$/ { print $1; exit }')
+            fi
+            $perl -v | sed -n 2p
             tarball=./${{ needs.dist.outputs.tarball }}
-            perl /tmp/cpanm --notest --installdeps "$tarball"
+            $perl /tmp/cpanm --notest --installdeps "$tarball"
             mods='${{ inputs.extra-modules }}'
-            [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
-            perl /tmp/cpanm --test-only --verbose "$tarball"
+            [ -z "$mods" ] || $perl /tmp/cpanm --notest $mods
+            $perl /tmp/cpanm --test-only --verbose "$tarball"
 
       # perl "system" is the image's perl, "5.38" is runtime/perl-538
       - name: Test on Solaris
@@ -270,7 +275,10 @@ jobs:
           usesh: true
           prepare: |
             v='${{ env.PERL_VERSION }}'
-            [ "$v" = system ] || pkg install runtime/perl-$(echo "$v" | tr -d .)
+            # pkg exits 4 when the perl is already installed
+            if [ "$v" != system ]; then
+              pkg install runtime/perl-$(echo "$v" | tr -d .) || [ $? -eq 4 ]
+            fi
             curl -fsSL https://cpanmin.us -o /tmp/cpanm
           run: |
             set -e
