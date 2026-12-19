@@ -64,6 +64,7 @@ All optional:
 
 | Input | Default | Meaning |
 |-------|---------|---------|
+| `matrix` | none | Test matrix in GitHub's matrix syntax, as YAML text; replaces the next five inputs, see below |
 | `perl-versions` | `5.10` … `5.44` | JSON array for the Linux matrix |
 | `freebsd-releases` | `["14.3","15.0"]` | FreeBSD releases; `[]` disables the job |
 | `windows-perl-versions` | `["5.38","5.40"]` | Strawberry perls for the Windows matrix; `[]` disables the job |
@@ -81,6 +82,36 @@ jobs:
       extra-modules: Moo
       solaris: false
 ```
+
+### Choosing the environments yourself
+
+The `matrix` input takes the same syntax as a job's `strategy.matrix`,
+written as text under `|`, because GitHub only passes strings to a
+reusable workflow:
+
+```yaml
+    with:
+      matrix: |
+        os:   [ubuntu-22.04, ubuntu-24.04]
+        perl: ['5.10', '5.24', '5.36', '5.44']
+        include:
+          - { os: windows-2022, perl: '5.38' }
+          - { os: freebsd-15.0, perl: system }
+          - { os: cygwin }
+        exclude:
+          - { os: ubuntu-22.04, perl: '5.44' }
+```
+
+`os` is one of:
+
+- a GitHub runner label (`ubuntu-24.04`, `windows-2022`, `macos-latest`);
+  Windows gets Strawberry Perl
+- `freebsd-<release>` or `solaris-<release>`, a VM from vmactions
+- `cygwin`, Cygwin on a Windows runner
+
+`perl` is a version, or `system` (the default) for the perl a FreeBSD,
+Solaris or Cygwin image comes with. Quote versions: YAML reads `5.10` as
+`5.1`.
 
 ## What it handles for you
 

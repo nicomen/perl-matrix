@@ -16,12 +16,33 @@
 #       uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
 #       with:
 #         extra-modules: Moo    # optional test deps your suite can use
+#
+# Or choose the environments with a matrix in GitHub's own syntax:
+#
+#       with:
+#         matrix: |
+#           os:   [ubuntu-22.04, ubuntu-24.04]
+#           perl: ['5.10', '5.24', '5.36', '5.44']
+#           include:
+#             - { os: windows-2022, perl: '5.38' }
+#             - { os: freebsd-15.0, perl: system }
+#             - { os: cygwin }
+#           exclude:
+#             - { os: ubuntu-22.04, perl: '5.44' }
 
 name: Perl environment matrix
 
 on:
   workflow_call:
     inputs:
+      matrix:
+        description: >-
+          Test matrix in GitHub's matrix syntax, as YAML text. os is a GitHub
+          runner label, freebsd-<release>, solaris-<release> or cygwin; perl
+          is a version or "system". Replaces perl-versions,
+          windows-perl-versions, freebsd-releases, solaris and cygwin
+        type: string
+        default: ''
       perl-versions:
         description: JSON array of perl versions for the Linux matrix
         type: string
@@ -107,30 +128,73 @@ jobs:
           name: ${{ inputs.artifact-name }}
           path: ${{ runner.temp }}/dist/
 
-  linux:
-    needs: dist
+  # Turns the matrix input (YAML) into JSON for the test job, or builds the
+  # matrix from the older per-platform inputs when it is not given
+  plan:
     runs-on: ubuntu-latest
+    name: Plan the matrix
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          MATRIX: ${{ inputs.matrix }}
+          PERL_VERSIONS: ${{ inputs.perl-versions }}
+          WINDOWS_PERL_VERSIONS: ${{ inputs.windows-perl-versions }}
+          FREEBSD_RELEASES: ${{ inputs.freebsd-releases }}
+          SOLARIS: ${{ inputs.solaris }}
+          CYGWIN: ${{ inputs.cygwin }}
+        run: |
+          if [ -n "$MATRIX" ]; then
+            matrix=$(yq -o=json -I=0 <<< "$MATRIX")
+          else
+            matrix=$(perl -MJSON::PP -e '
+              my $j = JSON::PP->new->canonical;
+              my @each = (
+                  (map { { os => "ubuntu-latest",  perl => $_ } } @{ $j->decode($ENV{PERL_VERSIONS}) }),
+                  (map { { os => "windows-latest", perl => $_ } } @{ $j->decode($ENV{WINDOWS_PERL_VERSIONS}) }),
+                  (map { { os => "freebsd-$_",     perl => "system" } } @{ $j->decode($ENV{FREEBSD_RELEASES}) }),
+                  ($ENV{SOLARIS} eq "true" ? { os => "solaris-11.4-gcc", perl => "system" } : ()),
+                  ($ENV{CYGWIN}  eq "true" ? { os => "cygwin",           perl => "system" } : ()),
+              );
+              print $j->encode({ include => \@each });
+            ')
+          fi
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: [plan, dist]
     strategy:
       fail-fast: false
-      matrix:
-        perl: ${{ fromJSON(inputs.perl-versions) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
-    name: Linux perl ${{ matrix.perl }}
+    # GitHub runner labels run directly; FreeBSD and Solaris run in a VM on
+    # Linux, Cygwin on Windows
+    runs-on: ${{ (startsWith(matrix.os, 'freebsd-') || startsWith(matrix.os, 'solaris-')) && 'ubuntu-latest' || matrix.os == 'cygwin' && 'windows-latest' || matrix.os }}
+    name: ${{ matrix.os }} perl ${{ matrix.perl || 'system' }}
 
     env:
       TARBALL: ${{ needs.dist.outputs.tarball }}
+      PERL_VERSION: ${{ matrix.perl || 'system' }}
+      KIND: ${{ startsWith(matrix.os, 'freebsd-') && 'freebsd' || startsWith(matrix.os, 'solaris-') && 'solaris' || matrix.os == 'cygwin' && 'cygwin' || startsWith(matrix.os, 'windows') && 'windows' || 'runner' }}
+      CYGWIN: ${{ matrix.os == 'cygwin' && 'winsymlinks:native' || '' }}
 
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
 
+      # Linux and macOS runners
+
       - name: Set up Perl
+        if: env.KIND == 'runner'
         uses: shogo82148/actions-setup-perl@v1
         with:
-          perl-version: ${{ matrix.perl }}
+          perl-version: ${{ env.PERL_VERSION }}
 
       - name: Install dependencies
+        if: env.KIND == 'runner'
         run: |
           # old perls bundle an ExtUtils::MakeMaker too old to write MYMETA,
           # which leaves `cpanm --installdeps` with nothing to install
@@ -140,97 +204,98 @@ jobs:
           [ -z "$mods" ] || cpanm --notest $mods
 
       - name: Test
+        if: env.KIND == 'runner'
         run: cpanm --test-only --verbose "./$TARBALL"
 
-  windows:
-    needs: dist
-    if: ${{ inputs.windows-perl-versions != '[]' }}
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        perl: ${{ fromJSON(inputs.windows-perl-versions) }}
+      # Windows runners, Strawberry Perl
 
-    name: Windows Strawberry perl ${{ matrix.perl }}
-
-    env:
-      TARBALL: ${{ needs.dist.outputs.tarball }}
-
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact-name }}
-
-      - name: Set up Perl
+      - name: Set up Strawberry Perl
+        if: env.KIND == 'windows'
         uses: shogo82148/actions-setup-perl@v1
         with:
-          perl-version: ${{ matrix.perl }}
+          perl-version: ${{ env.PERL_VERSION }}
           distribution: strawberry
 
       # Strawberry's toolchain mishandles Git Bash's /d/... paths
       # (configure ends with "No MYMETA file"), so stay in PowerShell
-      - name: Install dependencies
+      - name: Install dependencies (Windows)
+        if: env.KIND == 'windows'
+        shell: pwsh
         run: |
           cpanm --notest --installdeps ".\$env:TARBALL"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $mods = '${{ inputs.extra-modules }}'.Trim()
           if ($mods) { cpanm --notest $mods.Split(' ') }
 
-      - name: Test
+      - name: Test (Windows)
+        if: env.KIND == 'windows'
+        shell: pwsh
         run: cpanm --test-only --verbose ".\$env:TARBALL"
 
-  freebsd:
-    needs: dist
-    if: ${{ inputs.freebsd-releases != '[]' }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        release: ${{ fromJSON(inputs.freebsd-releases) }}
+      # FreeBSD and Solaris VMs; the release is what follows "freebsd-" or
+      # "solaris-"
 
-    name: FreeBSD ${{ matrix.release }}
+      - name: VM release
+        id: vm
+        if: env.KIND == 'freebsd' || env.KIND == 'solaris'
+        env:
+          OS: ${{ matrix.os }}
+        run: echo "release=${OS#*-}" >> "$GITHUB_OUTPUT"
 
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact-name }}
-
+      # perl "system" is the default perl5 package, "5.42" is perl5.42
       - name: Test on FreeBSD
+        if: env.KIND == 'freebsd'
         uses: vmactions/freebsd-vm@v1
         with:
-          release: ${{ matrix.release }}
+          release: ${{ steps.vm.outputs.release }}
           usesh: true
           prepare: |
-            pkg install -y perl5 p5-App-cpanminus
+            pkg install -y ${{ env.PERL_VERSION == 'system' && 'perl5' || format('perl{0}', env.PERL_VERSION) }}
+            fetch -o /tmp/cpanm https://cpanmin.us
           run: |
             set -e
+            perl -v | sed -n 2p
             tarball=./${{ needs.dist.outputs.tarball }}
-            cpanm --notest --installdeps "$tarball"
+            perl /tmp/cpanm --notest --installdeps "$tarball"
             mods='${{ inputs.extra-modules }}'
-            [ -z "$mods" ] || cpanm --notest $mods
-            cpanm --test-only --verbose "$tarball"
+            [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
+            perl /tmp/cpanm --test-only --verbose "$tarball"
 
-  cygwin:
-    needs: dist
-    if: ${{ inputs.cygwin }}
-    runs-on: windows-latest
-    name: Cygwin perl
-
-    env:
-      CYGWIN: winsymlinks:native
-      TARBALL: ${{ needs.dist.outputs.tarball }}
-
-    steps:
-      - uses: actions/download-artifact@v8
+      # perl "system" is the image's perl, "5.38" is runtime/perl-538
+      - name: Test on Solaris
+        if: env.KIND == 'solaris'
+        uses: vmactions/solaris-vm@v1
         with:
-          name: ${{ inputs.artifact-name }}
+          release: ${{ steps.vm.outputs.release }}
+          usesh: true
+          prepare: |
+            v='${{ env.PERL_VERSION }}'
+            [ "$v" = system ] || pkg install runtime/perl-$(echo "$v" | tr -d .)
+            curl -fsSL https://cpanmin.us -o /tmp/cpanm
+          run: |
+            set -e
+            v='${{ env.PERL_VERSION }}'
+            if [ "$v" = system ]; then perl=perl; else perl=/usr/perl5/$v/bin/perl; fi
+            # Solaris tar mishandles pax headers in some CPAN tarballs;
+            # put GNU tar first
+            PATH=/usr/gnu/bin:$PATH; export PATH
+            $perl -v | sed -n 2p
+            tarball=./${{ needs.dist.outputs.tarball }}
+            $perl /tmp/cpanm --notest --installdeps "$tarball"
+            mods='${{ inputs.extra-modules }}'
+            [ -z "$mods" ] || $perl /tmp/cpanm --notest $mods
+            $perl /tmp/cpanm --test-only --verbose "$tarball"
+
+      # Cygwin on a Windows runner, with Cygwin's perl package
 
       - name: Set up Cygwin
+        if: env.KIND == 'cygwin'
         uses: cygwin/cygwin-install-action@v4
         with:
           packages: perl make gcc-core gcc-g++ curl libcrypt-devel libnsl-devel cygwin-devel
 
-      - name: Install dependencies and test
+      - name: Install dependencies and test (Cygwin)
+        if: env.KIND == 'cygwin'
         shell: C:\cygwin\bin\bash.exe --login -o igncr '{0}'
         run: |
           set -e
@@ -245,32 +310,3 @@ jobs:
           mods='${{ inputs.extra-modules }}'
           [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
           perl /tmp/cpanm --test-only --verbose "./$TARBALL"
-
-  solaris:
-    needs: dist
-    if: ${{ inputs.solaris }}
-    runs-on: ubuntu-latest
-    name: Solaris 11.4
-
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact-name }}
-
-      - name: Test on Solaris
-        uses: vmactions/solaris-vm@v1
-        with:
-          release: '11.4-gcc'
-          usesh: true
-          prepare: |
-            curl -fsSL https://cpanmin.us -o /tmp/cpanm
-          run: |
-            set -e
-            # Solaris tar mishandles pax headers in some CPAN tarballs;
-            # put GNU tar first
-            PATH=/usr/gnu/bin:$PATH; export PATH
-            tarball=./${{ needs.dist.outputs.tarball }}
-            perl /tmp/cpanm --notest --installdeps "$tarball"
-            mods='${{ inputs.extra-modules }}'
-            [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
-            perl /tmp/cpanm --test-only --verbose "$tarball"
