@@ -113,6 +113,15 @@ reusable workflow:
 Solaris or Cygwin image comes with. Quote versions: YAML reads `5.10` as
 `5.1`.
 
+The perls you can choose, as of December 2026:
+
+| `os` | `perl` |
+|------|--------|
+| GitHub runners | any version [actions-setup-perl](https://github.com/shogo82148/actions-setup-perl) has: 5.8 to 5.44 on Linux and macOS, Strawberry 5.14 to 5.42 on Windows |
+| `freebsd-*` | `5.40`, `5.42` (`system`), `5.44`, from FreeBSD packages |
+| `solaris-*` | `5.38` (`system`) |
+| `cygwin` | `system` |
+
 ## What it handles for you
 
 The smoker environments need a few things that are easy to get wrong:
